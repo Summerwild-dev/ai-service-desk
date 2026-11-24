@@ -9,8 +9,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration
 public class WebConfig implements WebMvcConfigurer {
-    // 登录、注册接口确定后，在此添加对应的公开路径。
-    private static final String[] PUBLIC_PATHS = {};
+    private static final String[] PUBLIC_PATHS = {"/user/login", "/error"};
 
     @Autowired
     private JwtInterceptor jwtInterceptor;

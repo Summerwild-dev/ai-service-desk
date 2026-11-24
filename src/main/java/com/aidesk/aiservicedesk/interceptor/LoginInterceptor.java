@@ -27,7 +27,7 @@ public class LoginInterceptor implements HandlerInterceptor {
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        objectMapper.writeValue(response.getWriter(), Result.failure(HttpServletResponse.SC_UNAUTHORIZED, "请先登录"));
+        objectMapper.writeValue(response.getWriter(), Result.failure("请先登录"));
         return false;
     }
 }
