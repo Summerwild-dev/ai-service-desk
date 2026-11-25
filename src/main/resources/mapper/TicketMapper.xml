@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aidesk.aiservicedesk.mapper.TicketMapper">
+    <select id="lockAvailableSupportIds" resultType="java.lang.Long">
+        SELECT id
+        FROM sys_user
+        WHERE role = 'SUPPORT' AND status = 1 AND is_deleted = 0
+        ORDER BY id
+        FOR UPDATE
+    </select>
+
+    <select id="leastLoadedSupport" resultType="java.lang.Long">
+        SELECT u.id
+        FROM sys_user u
+        LEFT JOIN ticket t ON t.assignee_id = u.id AND t.is_deleted = 0
+            AND t.status IN ('PROCESSING', 'WAITING_CONFIRMATION')
+        WHERE u.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        GROUP BY u.id
+        ORDER BY COUNT(t.id), u.id
+        LIMIT 1
+    </select>
+</mapper>
