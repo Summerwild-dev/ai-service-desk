@@ -11,6 +11,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,6 +23,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class TicketController {
     @Autowired
     private TicketService ticketService;
+
+    /**
+     * 管理员手动分配
+     * @param ticketNo
+     * @param assigneeId
+     * @return
+     */
+    @PutMapping("/{ticketNo}/assign")
+    public Result<Void> assign(@PathVariable String ticketNo, @RequestParam Long assigneeId) {
+        return ticketService.assign(ticketNo, assigneeId);
+    }
 
     /**
      * 创建工单

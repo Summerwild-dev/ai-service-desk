@@ -11,6 +11,8 @@ import com.aidesk.aiservicedesk.vo.LoginVo;
 import com.aidesk.aiservicedesk.vo.UserVO;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import com.aidesk.aiservicedesk.enums.OperatorType;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
@@ -130,6 +132,26 @@ public class UserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impleme
         return Integer.valueOf(1).equals(user.getStatus()) ? null : "账号已禁用";
     }
 
+    /**
+     * 查询可用客服
+     * @return
+     */
+    @Override
+    public Result<List<UserVO>> listSupport() {
+        if (BaseContext.getCurrentId() == null || !OperatorType.ADMIN.name().equals(BaseContext.getCurrentRole())) {
+            return Result.failure("无权限执行该操作");
+        }
+        List<UserVO> support = lambdaQuery().eq(SysUser::getRole, OperatorType.SUPPORT.name())
+                .eq(SysUser::getStatus, 1).orderByAsc(SysUser::getId)
+                .list().stream().map(this::toUserVO).toList();
+        return Result.success(support);
+    }
+
+    /**
+     * user实体到uservo
+     * @param user
+     * @return
+     */
     private UserVO toUserVO(SysUser user) {
         UserVO result = new UserVO();
         BeanUtils.copyProperties(user, result);

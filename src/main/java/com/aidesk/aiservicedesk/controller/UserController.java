@@ -5,6 +5,7 @@ import com.aidesk.aiservicedesk.dto.UserDTO;
 import com.aidesk.aiservicedesk.service.UserService;
 import com.aidesk.aiservicedesk.vo.LoginVo;
 import com.aidesk.aiservicedesk.vo.UserVO;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,6 +28,11 @@ public class UserController {
     @GetMapping("/me")
     public Result<UserVO> getCurrentUser() {
         return userService.getCurrentUser();
+    }
+
+    @GetMapping("/support/list")
+    public Result<List<UserVO>> listSupport() {
+        return userService.listSupport();
     }
 
     @PutMapping("/me")

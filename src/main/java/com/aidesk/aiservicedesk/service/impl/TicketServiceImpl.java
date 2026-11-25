@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -168,6 +169,70 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
 
     private boolean hasTicketAccess(Long id, String role) {
         return id != null && ("USER".equals(role) || "SUPPORT".equals(role) || "ADMIN".equals(role));
+    }
+
+    /**
+     * 管理员手动分配（首次/二次分配）
+     * @param ticketNo
+     * @param assigneeId
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result<Void> assign(String ticketNo, Long assigneeId) {
+        Long adminId = BaseContext.getCurrentId();
+        if (adminId == null || !OperatorType.ADMIN.name().equals(BaseContext.getCurrentRole())) {
+            return Result.failure("无权限执行该操作");
+        }
+        if (!StringUtils.hasText(ticketNo) || !TICKET_NO.matcher(ticketNo).matches()) {
+            return Result.failure("工单编号不合法");
+        }
+        if (assigneeId == null || assigneeId <= 0) {
+            return Result.failure("assigneeId 必须为正整数");
+        }
+        // 串行化同一工单的分配，确保历史记录中的原负责人准确。
+        Ticket ticket = baseMapper.selectList(Wrappers.<Ticket>lambdaQuery()
+                .eq(Ticket::getTicketNo, ticketNo).last("FOR UPDATE")).stream().findFirst().orElse(null);
+        if (ticket == null) {
+            return Result.failure("工单不存在");
+        }
+        boolean pending = TicketStatus.PENDING.name().equals(ticket.getStatus());
+        if (!pending && !TicketStatus.PROCESSING.name().equals(ticket.getStatus())) {
+            return Result.failure("当前工单状态不支持分配");
+        }
+        SysUser target = users.selectList(Wrappers.<SysUser>lambdaQuery()
+                .select(SysUser::getRole, SysUser::getStatus).eq(SysUser::getId, assigneeId)
+                .last("FOR SHARE")).stream().findFirst().orElse(null);
+        if (target == null) {
+            return Result.failure("目标客服不存在");
+        }
+        if (!OperatorType.SUPPORT.name().equals(target.getRole())) {
+            return Result.failure("目标用户不是客服");
+        }
+        if (!Integer.valueOf(1).equals(target.getStatus())) {
+            return Result.failure("该客服已被禁用");
+        }
+        if (Objects.equals(ticket.getAssigneeId(), assigneeId)) {
+            return Result.failure("该客服已是当前工单的负责人");
+        }
+
+        String newStatus = TicketStatus.PROCESSING.name();
+        //修改工单
+        lambdaUpdate().eq(Ticket::getId, ticket.getId())
+                .set(Ticket::getAssigneeId, assigneeId).set(Ticket::getStatus, newStatus).update();
+        //添加工单记录
+        TicketRecord record = new TicketRecord();
+        record.setTicketId(ticket.getId());
+        record.setOperatorType(OperatorType.ADMIN.name());
+        record.setOperatorId(adminId);
+        record.setRecordType(TicketRecordType.ASSIGN.name());
+        record.setOldAssigneeId(ticket.getAssigneeId());
+        record.setNewAssigneeId(assigneeId);
+        record.setOldStatus(ticket.getStatus());
+        record.setNewStatus(newStatus);
+        record.setContent(pending ? "管理员分配工单" : "管理员重新分配工单");
+        history.save(record);
+        return Result.success();
     }
 
     //工单详情
