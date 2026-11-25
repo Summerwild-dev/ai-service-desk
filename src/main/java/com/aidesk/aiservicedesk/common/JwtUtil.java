@@ -36,10 +36,11 @@ public class JwtUtil {
      * @param userId
      * @return
      */
-    public String generateToken(Long userId) {
+    public String generateToken(Long userId, String role) {
         Date issuedAt = new Date();
         return Jwts.builder()
                 .subject(Objects.requireNonNull(userId, "用户 ID 不能为空").toString())
+                .claim("role", Objects.requireNonNull(role, "用户角色不能为空"))
                 .issuedAt(issuedAt)
                 .expiration(new Date(Math.addExact(issuedAt.getTime(), expiration)))
                 .signWith(key, Jwts.SIG.HS256)

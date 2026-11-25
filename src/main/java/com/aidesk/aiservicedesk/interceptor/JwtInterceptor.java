@@ -26,8 +26,9 @@ public class JwtInterceptor implements AsyncHandlerInterceptor {
         }
         String token = header.substring(BEARER_PREFIX.length()).trim();
         try {
-            String subject = jwtUtil.parseToken(token).getSubject();
-            BaseContext.setCurrentId(Long.valueOf(subject));
+            var claims = jwtUtil.parseToken(token);
+            BaseContext.setCurrentId(Long.valueOf(claims.getSubject()));
+            BaseContext.setCurrentRole(claims.get("role", String.class));
         } catch (JwtException | IllegalArgumentException ex) {
             // 无效凭据按匿名请求处理，由下一层决定是否需要登录。
             BaseContext.removeCurrentId();

@@ -1,0 +1,227 @@
+package com.aidesk.aiservicedesk.service.impl;
+
+import com.aidesk.aiservicedesk.entity.Ticket;
+import com.aidesk.aiservicedesk.common.PageResult;
+import com.aidesk.aiservicedesk.common.Result;
+import com.aidesk.aiservicedesk.dto.TicketDTO;
+import com.aidesk.aiservicedesk.dto.TicketQueryDTO;
+import com.aidesk.aiservicedesk.vo.TicketDetailVO;
+import com.aidesk.aiservicedesk.common.BaseContext;
+import com.aidesk.aiservicedesk.common.RedisIdWorker;
+import com.aidesk.aiservicedesk.entity.TicketRecord;
+import com.aidesk.aiservicedesk.entity.SysUser;
+import com.aidesk.aiservicedesk.mapper.SysUserMapper;
+import com.aidesk.aiservicedesk.service.TicketRecordService;
+import com.aidesk.aiservicedesk.enums.OperatorType;
+import com.aidesk.aiservicedesk.enums.TicketCategory;
+import com.aidesk.aiservicedesk.enums.TicketPriority;
+import com.aidesk.aiservicedesk.enums.TicketStatus;
+import com.aidesk.aiservicedesk.enums.TicketRecordType;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.github.pagehelper.Page;
+import com.github.pagehelper.PageHelper;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+import com.aidesk.aiservicedesk.mapper.TicketMapper;
+import com.aidesk.aiservicedesk.service.TicketService;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import org.springframework.stereotype.Service;
+
+@Service
+public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> implements TicketService {
+    /** 工单编号格式：TK 前缀加最多 19 位数字。 */
+    private static final Pattern TICKET_NO = Pattern.compile("TK\\d{1,19}");
+    @Autowired
+    private RedisIdWorker idWorker;
+    @Autowired
+    private TicketRecordService history;
+    @Autowired
+    private SysUserMapper users;
+
+    /**
+     * 创建工单
+     * @param ticketDTO
+     * @return
+     */
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result<String> createTicket(TicketDTO ticketDTO) {
+        Long userId = BaseContext.getCurrentId();
+        if (userId == null || !OperatorType.USER.name().equals(BaseContext.getCurrentRole())) {
+            return Result.failure("仅普通用户可创建工单，请确认登录身份");
+        }
+        String title = ticketDTO.getTitle();
+        if (!StringUtils.hasText(title) || title.codePointCount(0, title.length()) > 200) {
+            return Result.failure("标题须为 1 至 200 个字符");
+        }
+        if (!StringUtils.hasText(ticketDTO.getContent())) {
+            return Result.failure("问题描述不能为空");
+        }
+        if (Arrays.stream(TicketCategory.values()).noneMatch(c -> c.name().equals(ticketDTO.getCategory()))) {
+            return Result.failure("工单分类无效");
+        }
+        if (ticketDTO.getPriority() != null || ticketDTO.getAssigneeId() != null) {
+            return Result.failure("创建工单时不能指定优先级或客服");
+        }
+        Ticket ticket = new Ticket();
+        ticket.setTicketNo("TK" + idWorker.nextId("ticket"));
+        ticket.setUserId(userId);
+        ticket.setTitle(title);
+        ticket.setContent(ticketDTO.getContent());
+        ticket.setCategory(ticketDTO.getCategory());
+        ticket.setPriority(TicketPriority.NORMAL.name());
+        ticket.setStatus(TicketStatus.PENDING.name());
+        save(ticket);
+
+        TicketRecord created = new TicketRecord();
+        created.setTicketId(ticket.getId());
+        created.setRecordType(TicketRecordType.CREATE.name());
+        created.setOperatorType(OperatorType.USER.name());
+        created.setOperatorId(userId);
+        created.setNewStatus(ticket.getStatus());
+        history.save(created);
+        assignIfAvailable(ticket);
+        return Result.success(ticket.getTicketNo());
+    }
+
+    /**
+     * 自动分配工单
+     * @param ticket
+     */
+    private void assignIfAvailable(Ticket ticket) {
+        //查询可用id,mapper里面定义了sql语句
+        List<Long> candidates = baseMapper.lockAvailableSupportIds();
+        if (candidates.isEmpty()) {
+            return;
+        }
+        Long assignee = baseMapper.leastLoadedSupport(candidates);
+
+        lambdaUpdate().eq(Ticket::getId, ticket.getId())
+                .set(Ticket::getAssigneeId, assignee)
+                .set(Ticket::getStatus, TicketStatus.PROCESSING.name()).update();
+        TicketRecord assigned = new TicketRecord();
+
+        assigned.setTicketId(ticket.getId());
+        assigned.setRecordType(TicketRecordType.ASSIGN.name());
+        assigned.setOperatorType(OperatorType.SYSTEM.name());
+        assigned.setNewAssigneeId(assignee);
+        assigned.setOldStatus(TicketStatus.PENDING.name());
+        assigned.setNewStatus(TicketStatus.PROCESSING.name());
+        history.save(assigned);
+    }
+
+    /**
+     * 查询工单
+     * @param query
+     * @return
+     */
+    @Override
+    public Result<PageResult<Ticket>> listTickets(TicketQueryDTO query) {
+        Long id = BaseContext.getCurrentId();
+        String role = BaseContext.getCurrentRole();
+        if (!hasTicketAccess(id, role)) {
+            return Result.failure("无工单访问权限，请确认登录身份");
+        }
+        Integer page = query.getPage();
+        Integer size = query.getPageSize();
+        if (page == null || size == null || page < 1 || size < 1) {
+            return Result.failure("页码和每页数量必须为正整数");
+        }
+        if (invalidFilter(query.getStatus(), TicketStatus.values())) {
+            return Result.failure("工单状态不合法");
+        }
+        if (invalidFilter(query.getCategory(), TicketCategory.values())) {
+            return Result.failure("工单分类不合法");
+        }
+        if (invalidFilter(query.getPriority(), TicketPriority.values())) {
+            return Result.failure("工单优先级不合法");
+        }
+        var filter = Wrappers.<Ticket>lambdaQuery()
+                .eq("USER".equals(role), Ticket::getUserId, id)
+                .eq("SUPPORT".equals(role), Ticket::getAssigneeId, id)
+                .eq(StringUtils.hasText(query.getTicketNo()), Ticket::getTicketNo, query.getTicketNo())
+                .like(StringUtils.hasText(query.getTitle()), Ticket::getTitle, query.getTitle())
+                .eq(StringUtils.hasText(query.getStatus()), Ticket::getStatus, query.getStatus())
+                .eq(StringUtils.hasText(query.getCategory()), Ticket::getCategory, query.getCategory())
+                .eq(StringUtils.hasText(query.getPriority()), Ticket::getPriority, query.getPriority())
+                .orderByDesc(Ticket::getCreateTime, Ticket::getId);
+        Page<Ticket> tickets = PageHelper.startPage(page, size).doSelectPage(() -> list(filter));
+        fillNicknames(tickets, List.of());
+        PageResult<Ticket> result = new PageResult<>();
+        result.setTotal(tickets.getTotal());
+        result.setRecords(tickets);
+        return Result.success(result);
+    }
+
+    private boolean invalidFilter(String value, Enum<?>[] allowed) {
+        return StringUtils.hasText(value) && Arrays.stream(allowed).noneMatch(item -> item.name().equals(value));
+    }
+
+    private boolean hasTicketAccess(Long id, String role) {
+        return id != null && ("USER".equals(role) || "SUPPORT".equals(role) || "ADMIN".equals(role));
+    }
+
+    //工单详情
+    @Override
+    public Result<TicketDetailVO> detail(String ticketNo) {
+        String role = BaseContext.getCurrentRole();
+        Long viewer = BaseContext.getCurrentId();
+        if (!hasTicketAccess(viewer, role)) {
+            return Result.failure("无权查看该工单");
+        }
+        if (!StringUtils.hasText(ticketNo) || !TICKET_NO.matcher(ticketNo).matches()) {
+            return Result.failure("工单编号不合法");
+        }
+        Ticket ticket = getOne(Wrappers.<Ticket>lambdaQuery().eq(Ticket::getTicketNo, ticketNo));
+        if (ticket == null) {
+            return Result.failure("工单不存在");
+        }
+        if (("USER".equals(role) && !viewer.equals(ticket.getUserId()))
+                || ("SUPPORT".equals(role) && !viewer.equals(ticket.getAssigneeId()))) {
+            return Result.failure("无权查看该工单");
+        }
+        List<TicketRecord> records = history.lambdaQuery().eq(TicketRecord::getTicketId, ticket.getId())
+                .orderByAsc(TicketRecord::getCreateTime, TicketRecord::getId).list();
+        fillNicknames(List.of(ticket), records);
+        TicketDetailVO detail = new TicketDetailVO();
+        detail.setTicket(ticket);
+        detail.setRecords(records);
+        return Result.success(detail);
+    }
+
+    private void fillNicknames(List<Ticket> tickets, List<TicketRecord> records) {
+        Set<Long> ids = new HashSet<>();
+        for (Ticket ticket : tickets) {
+            ids.add(ticket.getUserId());
+            ids.add(ticket.getAssigneeId());
+        }
+        for (TicketRecord record : records) {
+            if (!OperatorType.SYSTEM.name().equals(record.getOperatorType())) {
+                ids.add(record.getOperatorId());
+            }
+        }
+        ids.remove(null);
+        Map<Long, String> names = new HashMap<>();
+        if (!ids.isEmpty()) {
+            users.selectList(Wrappers.<SysUser>lambdaQuery().select(SysUser::getId, SysUser::getNickname)
+                    .in(SysUser::getId, ids)).forEach(user -> names.put(user.getId(), user.getNickname()));
+        }
+        for (Ticket ticket : tickets) {
+            ticket.setUserNickname(names.get(ticket.getUserId()));
+            ticket.setAssigneeNickname(names.get(ticket.getAssigneeId()));
+        }
+        for (TicketRecord record : records) {
+            record.setOperatorNickname(OperatorType.SYSTEM.name().equals(record.getOperatorType())
+                    ? "系统" : names.get(record.getOperatorId()));
+        }
+    }
+}

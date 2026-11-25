@@ -47,7 +47,7 @@ public class UserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impleme
         }
         LoginVo result = new LoginVo();
         result.setUser(toUserVO(user));
-        result.setToken(jwtUtil.generateToken(user.getId()));
+        result.setToken(jwtUtil.generateToken(user.getId(), user.getRole()));
         return Result.success(result);
     }
 

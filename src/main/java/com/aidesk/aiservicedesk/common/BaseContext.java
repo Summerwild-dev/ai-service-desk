@@ -7,6 +7,15 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class BaseContext {
     private static final ThreadLocal<Long> CURRENT_ID = new ThreadLocal<>();
+    private static final ThreadLocal<String> CURRENT_ROLE = new ThreadLocal<>();
+
+    public static String getCurrentRole() {
+        return CURRENT_ROLE.get();
+    }
+
+    public static void setCurrentRole(String role) {
+        CURRENT_ROLE.set(role);
+    }
 
     public static void setCurrentId(Long id) {
         CURRENT_ID.set(id);
@@ -18,5 +27,6 @@ public final class BaseContext {
 
     public static void removeCurrentId() {
         CURRENT_ID.remove();
+        CURRENT_ROLE.remove();
     }
 }
