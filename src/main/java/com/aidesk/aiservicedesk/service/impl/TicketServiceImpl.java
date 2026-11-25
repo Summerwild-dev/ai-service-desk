@@ -4,6 +4,10 @@ import com.aidesk.aiservicedesk.entity.Ticket;
 import com.aidesk.aiservicedesk.common.PageResult;
 import com.aidesk.aiservicedesk.common.Result;
 import com.aidesk.aiservicedesk.dto.TicketDTO;
+import com.aidesk.aiservicedesk.dto.TicketReplyDTO;
+import com.aidesk.aiservicedesk.dto.TicketResolveDTO;
+import com.aidesk.aiservicedesk.dto.TicketRejectDTO;
+import java.time.LocalDateTime;
 import com.aidesk.aiservicedesk.dto.TicketQueryDTO;
 import com.aidesk.aiservicedesk.vo.TicketDetailVO;
 import com.aidesk.aiservicedesk.common.BaseContext;
@@ -47,6 +51,161 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
     private TicketRecordService history;
     @Autowired
     private SysUserMapper users;
+
+    /**
+     * 用户/客服回复
+     * @param ticketNo
+     * @param replyDTO
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result<Void> reply(String ticketNo, TicketReplyDTO replyDTO) {
+        Ticket ticket = lockTicket(ticketNo);
+        String error = processingError(ticket, TicketStatus.PROCESSING, "回复", OperatorType.USER, OperatorType.SUPPORT);
+        if (error != null) {
+            return Result.failure(error);
+        }
+        String content = replyDTO.getContent();
+        if (!StringUtils.hasText(content)) {
+            return Result.failure("回复内容不能为空");
+        }
+        history.save(processingRecord(ticket, TicketRecordType.REPLY, content));
+        return Result.success();
+    }
+
+    /**
+     * 客服提交处理结果
+     * @param ticketNo
+     * @param resolveDTO
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result<Void> resolve(String ticketNo, TicketResolveDTO resolveDTO) {
+        Ticket ticket = lockTicket(ticketNo);
+        String error = processingError(ticket, TicketStatus.PROCESSING, "提交处理结果", OperatorType.SUPPORT);
+        if (error != null) {
+            return Result.failure(error);
+        }
+        String content = resolveDTO.getContent();
+        if (!StringUtils.hasText(content)) {
+            return Result.failure("处理结果不能为空");
+        }
+        changeStatus(ticket, TicketStatus.WAITING_CONFIRMATION, content);
+        return Result.success();
+    }
+
+    /**
+     * 用户确认
+     * @param ticketNo
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result<Void> confirm(String ticketNo) {
+        Ticket ticket = lockTicket(ticketNo);
+        String error = processingError(ticket, TicketStatus.WAITING_CONFIRMATION, "确认", OperatorType.USER);
+        if (error != null) {
+            return Result.failure(error);
+        }
+        changeStatus(ticket, TicketStatus.COMPLETED, "用户确认问题已解决");
+        return Result.success();
+    }
+
+    /**
+     * 用户退回
+     * @param ticketNo
+     * @param rejectDTO
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result<Void> reject(String ticketNo, TicketRejectDTO rejectDTO) {
+        Ticket ticket = lockTicket(ticketNo);
+        String error = processingError(ticket, TicketStatus.WAITING_CONFIRMATION, "退回", OperatorType.USER);
+        if (error != null) {
+            return Result.failure(error);
+        }
+        String content = rejectDTO.getContent();
+        if (!StringUtils.hasText(content)) {
+            return Result.failure("退回原因不能为空");
+        }
+        changeStatus(ticket, TicketStatus.PROCESSING, content);
+        return Result.success();
+    }
+
+    /**
+     * 锁住记录，防止串行执行
+     * @param ticketNo
+     * @return
+     */
+    private Ticket lockTicket(String ticketNo) {
+        return baseMapper.selectList(Wrappers.<Ticket>lambdaQuery()
+                .eq(Ticket::getTicketNo, ticketNo).last("FOR UPDATE")).stream().findFirst().orElse(null);
+    }
+
+    /**
+     * 工单处理需要校验的一些状态，权限，当前登录用户只能处理自己的订单
+     * @param ticket
+     * @param expected
+     * @param action
+     * @param allowed
+     * @return
+     */
+    private String processingError(Ticket ticket, TicketStatus expected, String action, OperatorType... allowed) {
+        if (ticket == null) {
+            return "工单不存在";
+        }
+        Long id = BaseContext.getCurrentId();
+        String role = BaseContext.getCurrentRole();
+        if (id == null || Arrays.stream(allowed).noneMatch(type -> type.name().equals(role))) {
+            return "无权限执行该操作";
+        }
+        Long participant = OperatorType.USER.name().equals(role) ? ticket.getUserId() : ticket.getAssigneeId();
+        if (!id.equals(participant)) {
+            return "无权操作该工单";
+        }
+        return expected.name().equals(ticket.getStatus()) ? null : "当前工单状态不支持" + action;
+    }
+
+    /**
+     * 工单处理产生的记录
+     * @param ticket
+     * @param type
+     * @param content
+     * @return
+     */
+    private TicketRecord processingRecord(Ticket ticket, TicketRecordType type, String content) {
+        TicketRecord record = new TicketRecord();
+        record.setTicketId(ticket.getId());
+        record.setOperatorId(BaseContext.getCurrentId());
+        record.setOperatorType(BaseContext.getCurrentRole());
+        record.setRecordType(type.name());
+        record.setContent(content);
+        return record;
+    }
+
+    /**
+     * 更改工单状态（同时提交工单记录）
+     * @param ticket
+     * @param next
+     * @param content
+     */
+    private void changeStatus(Ticket ticket, TicketStatus next, String content) {
+        //update是参数
+        var update = lambdaUpdate().eq(Ticket::getId, ticket.getId()).set(Ticket::getStatus, next.name());
+        //如果已经完成，可以直接设定完成时间
+        if (next == TicketStatus.COMPLETED) {
+            update.set(Ticket::getFinishTime, LocalDateTime.now());
+        }
+        // update（）执行方法
+        update.update();
+        TicketRecord record = processingRecord(ticket, TicketRecordType.STATUS_CHANGE, content);
+        record.setOldStatus(ticket.getStatus());
+        record.setNewStatus(next.name());
+        history.save(record);
+    }
 
     /**
      * 创建工单
@@ -191,8 +350,7 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
             return Result.failure("assigneeId 必须为正整数");
         }
         // 串行化同一工单的分配，确保历史记录中的原负责人准确。
-        Ticket ticket = baseMapper.selectList(Wrappers.<Ticket>lambdaQuery()
-                .eq(Ticket::getTicketNo, ticketNo).last("FOR UPDATE")).stream().findFirst().orElse(null);
+        Ticket ticket = lockTicket(ticketNo);
         if (ticket == null) {
             return Result.failure("工单不存在");
         }
@@ -263,6 +421,11 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         return Result.success(detail);
     }
 
+    /**
+     * 填充昵称
+     * @param tickets
+     * @param records
+     */
     private void fillNicknames(List<Ticket> tickets, List<TicketRecord> records) {
         Set<Long> ids = new HashSet<>();
         for (Ticket ticket : tickets) {

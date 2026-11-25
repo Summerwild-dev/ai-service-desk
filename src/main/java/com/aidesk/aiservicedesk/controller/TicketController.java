@@ -3,6 +3,9 @@ package com.aidesk.aiservicedesk.controller;
 import com.aidesk.aiservicedesk.common.PageResult;
 import com.aidesk.aiservicedesk.common.Result;
 import com.aidesk.aiservicedesk.dto.TicketDTO;
+import com.aidesk.aiservicedesk.dto.TicketReplyDTO;
+import com.aidesk.aiservicedesk.dto.TicketResolveDTO;
+import com.aidesk.aiservicedesk.dto.TicketRejectDTO;
 import com.aidesk.aiservicedesk.dto.TicketQueryDTO;
 import com.aidesk.aiservicedesk.vo.TicketDetailVO;
 import com.aidesk.aiservicedesk.entity.Ticket;
@@ -23,6 +26,32 @@ import org.springframework.web.bind.annotation.RestController;
 public class TicketController {
     @Autowired
     private TicketService ticketService;
+
+    /**
+     *
+     * @param ticketNo
+     * @param replyDTO
+     * @return
+     */
+    @PostMapping("/{ticketNo}/reply")
+    public Result<Void> reply(@PathVariable String ticketNo, @RequestBody TicketReplyDTO replyDTO) {
+        return ticketService.reply(ticketNo, replyDTO);
+    }
+
+    @PutMapping("/{ticketNo}/resolve")
+    public Result<Void> resolve(@PathVariable String ticketNo, @RequestBody TicketResolveDTO resolveDTO) {
+        return ticketService.resolve(ticketNo, resolveDTO);
+    }
+
+    @PutMapping("/{ticketNo}/confirm")
+    public Result<Void> confirm(@PathVariable String ticketNo) {
+        return ticketService.confirm(ticketNo);
+    }
+
+    @PutMapping("/{ticketNo}/reject")
+    public Result<Void> reject(@PathVariable String ticketNo, @RequestBody TicketRejectDTO rejectDTO) {
+        return ticketService.reject(ticketNo, rejectDTO);
+    }
 
     /**
      * 管理员手动分配
