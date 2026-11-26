@@ -6,10 +6,16 @@ import com.aidesk.aiservicedesk.entity.AiMessage;
 import java.util.List;
 import java.util.Collections;
 import java.time.LocalDateTime;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.http.codec.ServerSentEvent;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
@@ -24,6 +30,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
 @Service
 public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper, AiConversation>
         implements AiConversationService {
@@ -44,13 +51,78 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
     private boolean aiEnabled;
 
     /**
-     * ai会话（返回完整回复）
+     * ai聊天（返回完整回复）
      * @param conversationId
      * @param content
      * @return
      */
     @Override
     public Result<String> chat(Long conversationId, String content) {
+        Result<ChatTurn> prepared = prepareTurn(conversationId, content);
+        if (prepared.getCode() == 0) {
+            return Result.failure(prepared.getMessage());
+        }
+        ChatTurn turn = prepared.getData();
+        return saveReply(turn, chatModel.call(turn.context()));
+    }
+    //把返回的上下文以及最后一条消息ID封装
+    private record ChatTurn(Long conversationId, Long userId, Long questionId, Message[] context) {
+
+    }
+
+    /**
+     * ai聊天，SSE流式
+     * @param conversationId
+     * @param content
+     * @return
+     */
+    @Override
+    public Flux<ServerSentEvent<Result<String>>> streamChat(Long conversationId, String content) {
+        // 在请求线程读取登录信息，异步回调只使用本轮已验证的身份。
+        Result<ChatTurn> prepared = prepareTurn(conversationId, content);
+        if (prepared.getCode() == 0) {
+            return Flux.just(event("error", Result.failure(prepared.getMessage())));
+        }
+        ChatTurn turn = prepared.getData();
+        StringBuilder reply = new StringBuilder();
+        return Flux.defer(() -> chatModel.stream(new Prompt(turn.context())))
+                //处理ai回复响应
+                .<String>handle((response, sink) -> {
+                    var generation = response.getResult();
+                    if (generation != null && generation.getOutput() != null) {
+                        String text = generation.getOutput().getText();
+                        if (text != null && !text.isEmpty()) {
+                            sink.next(text);
+                        }
+                    }
+                })
+                //每流出一个数据，则显示给前端
+                .map(text -> {
+                    reply.append(text);
+                    return event("delta", Result.success(text));
+                })
+                // 只有上游正常结束才执行落库；取消订阅和异常都不会保存半截回复。
+                .concatWith(Mono.fromCallable(() -> {
+                    Result<String> saved = saveReply(turn, reply.toString());
+                    return saved.getCode() == 1 ? event("done", Result.success(null)) : event("error", saved);
+                }).subscribeOn(Schedulers.boundedElastic()))//交给阻塞式线程落库
+                .onErrorResume(ex -> {
+                    log.error("AI 流式对话失败，会话 ID：" + conversationId, ex);
+                    return Mono.just(event("error", Result.failure("未能完成回复，已保留你的问题")));
+                });
+    }
+    //封装SSE消息
+    private static ServerSentEvent<Result<String>> event(String name, Result<String> result) {
+        return ServerSentEvent.builder(result).event(name).build();
+    }
+
+    /**
+     * 保存用户信息并生成上下文返回
+     * @param conversationId
+     * @param content
+     * @return
+     */
+    private Result<ChatTurn> prepareTurn(Long conversationId, String content) {
         if (!isUser()) {
             return Result.failure("无权限执行该操作");
         }
@@ -62,7 +134,7 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
         }
         Long userId = BaseContext.getCurrentId();
         //事务操作，主要是返回最近20条信息，保存新消息并返回20条最新消息，这是个事务，多条sql语句
-        List<AiMessage> recent = transactions.execute(tx -> {
+        ChatTurn turn = transactions.execute(tx -> {
             AiConversation conversation = lockConversation(conversationId, userId);
             if (conversation == null) {
                 return null;
@@ -77,41 +149,42 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
                 conversation.setTitle(question.substring(0, question.offsetByCodePoints(0, length)));
             }
             //不是第一条消息，不需要设置标题，直接保存用户信息
-            appendText(conversation, "USER", content);
-            return messageService.lambdaQuery().eq(AiMessage::getConversationId, conversationId)
+            Long questionId = appendText(conversation, "USER", content);
+            List<AiMessage> recent = messageService.lambdaQuery().eq(AiMessage::getConversationId, conversationId)
                     .eq(AiMessage::getMessageType, "TEXT").in(AiMessage::getRole, "USER", "ASSISTANT")
                     .orderByDesc(AiMessage::getCreateTime, AiMessage::getId).last("LIMIT 20").list();
+            Collections.reverse(recent);
+            Message[] context = recent.stream().map(message -> "USER".equals(message.getRole())
+                    ? new UserMessage(message.getContent()) : new AssistantMessage(message.getContent()))
+                    .toArray(Message[]::new);
+            return new ChatTurn(conversationId, userId, questionId, context);
         });
-        if (recent == null) {
-            return Result.failure(INACCESSIBLE);
-        }
-        //转换一下，要给大模型读取
-        Collections.reverse(recent);
-        //最后一条消息的id
-        Long questionId = recent.get(recent.size() - 1).getId();
-        //spring ai接口，转换成上下文
-        Message[] context = recent.stream().map(message -> "USER".equals(message.getRole())
-                ? new UserMessage(message.getContent()) : new AssistantMessage(message.getContent()))
-                .toArray(Message[]::new);
+        return turn == null ? Result.failure(INACCESSIBLE) : Result.success(turn);
+    }
 
-        // 网络调用在两个短事务之间。模型失败时保留用户已发送的问题。
-        String reply = chatModel.call(context);
+    // 网络调用在两个短事务之间。模型失败时保留用户已发送的问题。保存ai回复
+    private Result<String> saveReply(ChatTurn turn, String reply) {
+        log.info("准备保存AI回复，会话ID：{}，时间：{}", turn.conversationId(), LocalDateTime.now());
         if (!StringUtils.hasText(reply)) {
             return Result.failure("模型未返回回复，已保留你的问题");
         }
-        return transactions.execute(tx -> {
-            AiConversation conversation = lockConversation(conversationId, userId);
+        Result<String> saved = transactions.execute(tx -> {
+            AiConversation conversation = lockConversation(turn.conversationId(), turn.userId());
             if (conversation == null) {
                 return Result.failure(INACCESSIBLE);
             }
             // 等待模型期间可能收到新问题，旧回复不能插到新一轮对话之后。
-            if (messageService.lambdaQuery().eq(AiMessage::getConversationId, conversationId)
-                    .gt(AiMessage::getId, questionId).exists()) {
+            if (messageService.lambdaQuery().eq(AiMessage::getConversationId, turn.conversationId())
+                    .gt(AiMessage::getId, turn.questionId()).exists()) {
                 return Result.failure("会话已有新消息，本次回复未保存");
             }
             appendText(conversation, "ASSISTANT", reply);
             return Result.success(reply);
         });
+        if (saved.getCode() == 1) {
+            log.info("AI回复保存完成，会话ID：{}，时间：{}", turn.conversationId(), LocalDateTime.now());
+        }
+        return saved;
     }
 
     /**
@@ -132,7 +205,7 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
      * @param role
      * @param content
      */
-    private void appendText(AiConversation conversation, String role, String content) {
+    private Long appendText(AiConversation conversation, String role, String content) {
         LocalDateTime now = LocalDateTime.now();
         AiMessage message = new AiMessage();
         message.setConversationId(conversation.getId());
@@ -144,6 +217,7 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
         conversation.setLastMessageTime(now);
         conversation.setUpdateTime(now);
         updateById(conversation);
+        return message.getId();
     }
 
     /**

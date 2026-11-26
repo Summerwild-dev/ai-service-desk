@@ -8,6 +8,9 @@ import com.aidesk.aiservicedesk.entity.AiMessage;
 import java.util.List;
 import com.aidesk.aiservicedesk.service.AiConversationService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
+import reactor.core.publisher.Flux;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,7 +36,7 @@ public class AiConversationController {
     }
 
     /**
-     * ai开启会话
+     * ai聊天
      * @param conversationId
      * @param chatDto
      * @return
@@ -46,6 +49,12 @@ public class AiConversationController {
     @GetMapping("/{conversationId}/messages")
     public Result<List<AiMessage>> messages(@PathVariable Long conversationId) {
         return conversationService.messages(conversationId);
+    }
+
+    @PostMapping(value = "/{conversationId}/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ServerSentEvent<Result<String>>> stream(@PathVariable Long conversationId,
+                                                        @RequestBody AiChatDTO chatDto) {
+        return conversationService.streamChat(conversationId, chatDto.getContent());
     }
 
     @DeleteMapping("/{conversationId}")
