@@ -1,5 +1,6 @@
 package com.aidesk.aiservicedesk.service.impl;
 
+import com.aidesk.aiservicedesk.ai.tool.CurrentUserTool;
 import com.aidesk.aiservicedesk.common.Result;
 import com.aidesk.aiservicedesk.entity.AiConversation;
 import com.aidesk.aiservicedesk.entity.AiMessage;
@@ -7,6 +8,7 @@ import java.util.List;
 import java.util.Collections;
 import java.time.LocalDateTime;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -42,6 +44,13 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
     @Autowired
     private ChatModel chatModel;
 
+    private ChatClient chatClient;
+
+    @Autowired
+    void configureChatClient(ChatClient.Builder builder, CurrentUserTool currentUserTool) {
+        chatClient = builder.defaultTools(currentUserTool).build();
+    }
+
     @Autowired
     private TransactionTemplate transactions;
     /**
@@ -63,7 +72,8 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
             return Result.failure(prepared.getMessage());
         }
         ChatTurn turn = prepared.getData();
-        return saveReply(turn, chatModel.call(turn.context()));
+        String reply = chatClient.prompt().messages(turn.context()).call().content();
+        return saveReply(turn, reply);
     }
     //把返回的上下文以及最后一条消息ID封装
     private record ChatTurn(Long conversationId, Long userId, Long questionId, Message[] context) {
