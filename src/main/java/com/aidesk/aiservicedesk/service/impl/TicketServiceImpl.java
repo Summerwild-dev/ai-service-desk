@@ -187,6 +187,72 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
     }
 
     /**
+     * 用户在pending和processing取消工单
+     * @param ticketNo
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result<Void> cancel(String ticketNo) {
+        Long userId = BaseContext.getCurrentId();
+        if (userId == null || !OperatorType.USER.name().equals(BaseContext.getCurrentRole())) {
+            return Result.failure("无权限执行该操作");
+        }
+        Ticket ticket = lockTicket(ticketNo);
+        if (ticket == null) {
+            return Result.failure("工单不存在");
+        }
+        if (!userId.equals(ticket.getUserId())) {
+            return Result.failure("无权操作该工单");
+        }
+        String oldStatus = ticket.getStatus();
+        if (!TicketStatus.PENDING.name().equals(oldStatus) && !TicketStatus.PROCESSING.name().equals(oldStatus)) {
+            return Result.failure("当前工单状态不支持取消");
+        }
+        String closed = TicketStatus.CLOSED.name();
+        lambdaUpdate().eq(Ticket::getId, ticket.getId())
+                .set(Ticket::getStatus, closed).set(Ticket::getFinishTime, LocalDateTime.now()).update();
+        TicketRecord record = processingRecord(ticket, TicketRecordType.CLOSE, "用户取消工单");
+        record.setOldStatus(oldStatus);
+        record.setNewStatus(closed);
+        history.save(record);
+        return Result.success();
+    }
+
+    /**
+     * 管理员修改优先级
+     * @param ticketNo
+     * @param priority
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result<Void> updatePriority(String ticketNo, String priority) {
+        if (BaseContext.getCurrentId() == null || !OperatorType.ADMIN.name().equals(BaseContext.getCurrentRole())) {
+            return Result.failure("无权限执行该操作");
+        }
+        Ticket ticket = lockTicket(ticketNo);
+        if (ticket == null) {
+            return Result.failure("工单不存在");
+        }
+        if (Arrays.stream(TicketPriority.values()).noneMatch(value -> value.name().equals(priority))) {
+            return Result.failure("工单优先级不合法");
+        }
+        String status = ticket.getStatus();
+        if (!TicketStatus.PENDING.name().equals(status) && !TicketStatus.PROCESSING.name().equals(status)
+                && !TicketStatus.WAITING_CONFIRMATION.name().equals(status)) {
+            return Result.failure("当前工单状态不支持修改优先级");
+        }
+        if (priority.equals(ticket.getPriority())) {
+            return Result.failure("工单已经是该优先级");
+        }
+        lambdaUpdate().eq(Ticket::getId, ticket.getId()).set(Ticket::getPriority, priority).update();
+        String content = "管理员修改工单优先级：" + ticket.getPriority() + " → " + priority;
+        history.save(processingRecord(ticket, TicketRecordType.PRIORITY_CHANGE, content));
+        return Result.success();
+    }
+
+    /**
      * 更改工单状态（同时提交工单记录）
      * @param ticket
      * @param next

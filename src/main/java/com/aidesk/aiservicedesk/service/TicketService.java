@@ -24,4 +24,8 @@ public interface TicketService extends IService<Ticket> {
     Result<PageResult<Ticket>> listTickets(TicketQueryDTO query);
     Result<TicketDetailVO> detail(String ticketNo);
     Result<Void> assign(String ticketNo, Long assigneeId);
+
+    Result<Void> cancel(String ticketNo);
+
+    Result<Void> updatePriority(String ticketNo, String priority);
 }

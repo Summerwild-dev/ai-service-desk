@@ -27,6 +27,16 @@ public class TicketController {
     @Autowired
     private TicketService ticketService;
 
+    @PutMapping("/{ticketNo}/cancel")
+    public Result<Void> cancel(@PathVariable String ticketNo) {
+        return ticketService.cancel(ticketNo);
+    }
+
+    @PutMapping("/{ticketNo}/priority")
+    public Result<Void> updatePriority(@PathVariable String ticketNo, @RequestParam(required = false) String priority) {
+        return ticketService.updatePriority(ticketNo, priority);
+    }
+
     /**
      *
      * @param ticketNo
