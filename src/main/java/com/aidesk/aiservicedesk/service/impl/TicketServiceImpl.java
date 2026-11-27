@@ -1,6 +1,9 @@
 package com.aidesk.aiservicedesk.service.impl;
 
 import com.aidesk.aiservicedesk.entity.Ticket;
+import com.aidesk.aiservicedesk.entity.AiConversation;
+import com.aidesk.aiservicedesk.enums.AiConversationStatus;
+import com.aidesk.aiservicedesk.mapper.AiConversationMapper;
 import com.aidesk.aiservicedesk.common.PageResult;
 import com.aidesk.aiservicedesk.common.Result;
 import com.aidesk.aiservicedesk.dto.TicketDTO;
@@ -51,6 +54,8 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
     private TicketRecordService history;
     @Autowired
     private SysUserMapper users;
+    @Autowired
+    private AiConversationMapper conversations;
 
     /**
      * 用户/客服回复
@@ -136,7 +141,7 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
     }
 
     /**
-     * 锁住记录，防止串行执行
+     * 锁住记录，防止换行执行
      * @param ticketNo
      * @return
      */
@@ -274,13 +279,25 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
     }
 
     /**
-     * 创建工单
+     * 人工创建工单
      * @param ticketDTO
      * @return
      */
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result<String> createTicket(TicketDTO ticketDTO) {
+        return createTicket(ticketDTO, null);
+    }
+
+    /**
+     * ai转接创建工单
+     * @param ticketDTO
+     * @param sourceConversationId
+     * @return
+     */
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result<String> createTicket(TicketDTO ticketDTO, Long sourceConversationId) {
         Long userId = BaseContext.getCurrentId();
         if (userId == null || !OperatorType.USER.name().equals(BaseContext.getCurrentRole())) {
             return Result.failure("仅普通用户可创建工单，请确认登录身份");
@@ -298,7 +315,20 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         if (ticketDTO.getPriority() != null || ticketDTO.getAssigneeId() != null) {
             return Result.failure("创建工单时不能指定优先级或客服");
         }
+        if (sourceConversationId != null) {
+            // 与删除、其他转接串行，避免模型等待期间会话已被删除或转接。
+            var owned = conversations.selectList(Wrappers.<AiConversation>lambdaQuery()
+                    .eq(AiConversation::getId, sourceConversationId).eq(AiConversation::getUserId, userId)
+                    .last("FOR UPDATE"));
+            if (owned.isEmpty()) {
+                return Result.failure("会话不存在或无权访问");
+            }
+            if (!AiConversationStatus.ACTIVE.name().equals(owned.get(0).getStatus())) {
+                return Result.failure("当前会话已转接人工客服，请等待人工客服处理");
+            }
+        }
         Ticket ticket = new Ticket();
+        ticket.setSourceConversationId(sourceConversationId);
         ticket.setTicketNo("TK" + idWorker.nextId("ticket"));
         ticket.setUserId(userId);
         ticket.setTitle(title);
@@ -315,6 +345,7 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         created.setOperatorId(userId);
         created.setNewStatus(ticket.getStatus());
         history.save(created);
+        //自动分配工单
         assignIfAvailable(ticket);
         return Result.success(ticket.getTicketNo());
     }
@@ -343,6 +374,22 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         assigned.setOldStatus(TicketStatus.PENDING.name());
         assigned.setNewStatus(TicketStatus.PROCESSING.name());
         history.save(assigned);
+        markConversationTransferred(ticket);
+    }
+
+    /**
+     * 更改会话状态，抽取出来，主要自动分配和手动分配，如果来源于ai会话，都需要把会话结束
+     * @param ticket
+     */
+    private void markConversationTransferred(Ticket ticket) {
+        if (ticket.getSourceConversationId() != null) {
+            conversations.update(Wrappers.<AiConversation>lambdaUpdate()
+                    .eq(AiConversation::getId, ticket.getSourceConversationId())
+                    .eq(AiConversation::getUserId, ticket.getUserId())
+                    .eq(AiConversation::getStatus, AiConversationStatus.ACTIVE.name())
+                    .set(AiConversation::getStatus, AiConversationStatus.TRANSFERRED.name())
+                    .set(AiConversation::getUpdateTime, LocalDateTime.now()));
+        }
     }
 
     /**
@@ -362,7 +409,9 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         if (page == null || size == null || page < 1 || size < 1) {
             return Result.failure("页码和每页数量必须为正整数");
         }
-        if (invalidFilter(query.getStatus(), TicketStatus.values())) {
+        String status = query.getStatus();
+        boolean activeOnly = "ACTIVE".equals(status);
+        if (!activeOnly && invalidFilter(status, TicketStatus.values())) {
             return Result.failure("工单状态不合法");
         }
         if (invalidFilter(query.getCategory(), TicketCategory.values())) {
@@ -376,7 +425,9 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
                 .eq("SUPPORT".equals(role), Ticket::getAssigneeId, id)
                 .eq(StringUtils.hasText(query.getTicketNo()), Ticket::getTicketNo, query.getTicketNo())
                 .like(StringUtils.hasText(query.getTitle()), Ticket::getTitle, query.getTitle())
-                .eq(StringUtils.hasText(query.getStatus()), Ticket::getStatus, query.getStatus())
+                .eq(!activeOnly && StringUtils.hasText(status), Ticket::getStatus, status)
+                .in(activeOnly, Ticket::getStatus, TicketStatus.PENDING.name(), TicketStatus.PROCESSING.name(),
+                        TicketStatus.WAITING_CONFIRMATION.name())
                 .eq(StringUtils.hasText(query.getCategory()), Ticket::getCategory, query.getCategory())
                 .eq(StringUtils.hasText(query.getPriority()), Ticket::getPriority, query.getPriority())
                 .orderByDesc(Ticket::getCreateTime, Ticket::getId);
@@ -456,10 +507,17 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         record.setNewStatus(newStatus);
         record.setContent(pending ? "管理员分配工单" : "管理员重新分配工单");
         history.save(record);
+        if (pending) {
+            markConversationTransferred(ticket);
+        }
         return Result.success();
     }
 
-    //工单详情
+    /**工单详情
+     *
+     * @param ticketNo
+     * @return
+     */
     @Override
     public Result<TicketDetailVO> detail(String ticketNo) {
         String role = BaseContext.getCurrentRole();

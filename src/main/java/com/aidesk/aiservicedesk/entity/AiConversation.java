@@ -13,6 +13,7 @@ public class AiConversation {
     private Long id;
     private Long userId;
     private String title;
+    private String status;
     private LocalDateTime lastMessageTime;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;

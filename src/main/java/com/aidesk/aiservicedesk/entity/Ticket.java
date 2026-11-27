@@ -18,6 +18,9 @@ public class Ticket {
     /** 工单编号。 */
     private String ticketNo;
 
+    /** 人工转接来源，普通工单为空。 */
+    private Long sourceConversationId;
+
     /** 工单标题。 */
     private String title;
 

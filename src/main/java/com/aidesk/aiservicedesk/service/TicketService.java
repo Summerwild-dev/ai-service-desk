@@ -21,6 +21,7 @@ public interface TicketService extends IService<Ticket> {
 
     Result<Void> reject(String ticketNo, TicketRejectDTO rejectDTO);
     Result<String> createTicket(TicketDTO ticketDTO);
+    Result<String> createTicket(TicketDTO ticketDTO, Long sourceConversationId);
     Result<PageResult<Ticket>> listTickets(TicketQueryDTO query);
     Result<TicketDetailVO> detail(String ticketNo);
     Result<Void> assign(String ticketNo, Long assigneeId);

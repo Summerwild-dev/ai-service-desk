@@ -1,6 +1,9 @@
 package com.aidesk.aiservicedesk.service.impl;
 
 import com.aidesk.aiservicedesk.ai.tool.CurrentUserTool;
+import com.aidesk.aiservicedesk.ai.tool.HumanSupportTool;
+import com.aidesk.aiservicedesk.ai.tool.MyTicketsTool;
+import com.aidesk.aiservicedesk.ai.tool.TicketQueryTool;
 import com.aidesk.aiservicedesk.common.Result;
 import com.aidesk.aiservicedesk.entity.AiConversation;
 import com.aidesk.aiservicedesk.entity.AiMessage;
@@ -22,6 +25,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import com.aidesk.aiservicedesk.common.BaseContext;
+import com.aidesk.aiservicedesk.common.AiConversationContext;
+import com.aidesk.aiservicedesk.enums.AiConversationStatus;
 import com.aidesk.aiservicedesk.enums.OperatorType;
 import com.aidesk.aiservicedesk.mapper.AiConversationMapper;
 import com.aidesk.aiservicedesk.service.AiConversationService;
@@ -47,8 +52,9 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
     private ChatClient chatClient;
 
     @Autowired
-    void configureChatClient(ChatClient.Builder builder, CurrentUserTool currentUserTool) {
-        chatClient = builder.defaultTools(currentUserTool).build();
+    void configureChatClient(ChatClient.Builder builder, CurrentUserTool currentUserTool,
+                             TicketQueryTool ticketQueryTool, MyTicketsTool myTicketsTool, HumanSupportTool humanSupportTool) {
+        chatClient = builder.defaultTools(currentUserTool, ticketQueryTool, myTicketsTool, humanSupportTool).build();
     }
 
     @Autowired
@@ -72,7 +78,13 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
             return Result.failure(prepared.getMessage());
         }
         ChatTurn turn = prepared.getData();
-        String reply = chatClient.prompt().messages(turn.context()).call().content();
+        String reply;
+        try {
+            AiConversationContext.setConversationId(turn.conversationId());
+            reply = chatClient.prompt().messages(turn.context()).call().content();
+        } finally {
+            AiConversationContext.removeConversationId();
+        }
         return saveReply(turn, reply);
     }
     //把返回的上下文以及最后一条消息ID封装
@@ -144,10 +156,13 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
         }
         Long userId = BaseContext.getCurrentId();
         //事务操作，主要是返回最近20条信息，保存新消息并返回20条最新消息，这是个事务，多条sql语句
-        ChatTurn turn = transactions.execute(tx -> {
+        return transactions.execute(tx -> {
             AiConversation conversation = lockConversation(conversationId, userId);
             if (conversation == null) {
-                return null;
+                return Result.failure(INACCESSIBLE);
+            }
+            if (AiConversationStatus.TRANSFERRED.name().equals(conversation.getStatus())) {
+                return Result.failure("当前会话已转接人工客服，请等待人工客服处理");
             }
             //第一条消息，设置标题
             if (conversation.getLastMessageTime() == null && "新会话".equals(conversation.getTitle())) {
@@ -167,9 +182,8 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
             Message[] context = recent.stream().map(message -> "USER".equals(message.getRole())
                     ? new UserMessage(message.getContent()) : new AssistantMessage(message.getContent()))
                     .toArray(Message[]::new);
-            return new ChatTurn(conversationId, userId, questionId, context);
+            return Result.success(new ChatTurn(conversationId, userId, questionId, context));
         });
-        return turn == null ? Result.failure(INACCESSIBLE) : Result.success(turn);
     }
 
     // 网络调用在两个短事务之间。模型失败时保留用户已发送的问题。保存ai回复
@@ -250,6 +264,7 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
         AiConversation conversation = new AiConversation();
         conversation.setUserId(BaseContext.getCurrentId());
         conversation.setTitle("新会话");
+        conversation.setStatus(AiConversationStatus.ACTIVE.name());
         save(conversation);
         return Result.success(conversation.getId());
     }
