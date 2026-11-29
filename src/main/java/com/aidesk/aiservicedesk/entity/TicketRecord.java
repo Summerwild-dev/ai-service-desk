@@ -47,4 +47,8 @@ public class TicketRecord {
     /** 操作人昵称，非表字段。 */
     @TableField(exist = false)
     private String operatorNickname;
+    @TableField(exist = false)
+    private String oldAssigneeNickname;
+    @TableField(exist = false)
+    private String newAssigneeNickname;
 }

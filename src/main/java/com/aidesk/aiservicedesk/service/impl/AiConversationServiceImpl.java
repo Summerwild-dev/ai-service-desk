@@ -5,6 +5,7 @@ import com.aidesk.aiservicedesk.ai.tool.HumanSupportTool;
 import com.aidesk.aiservicedesk.ai.tool.MyTicketsTool;
 import com.aidesk.aiservicedesk.ai.tool.TicketQueryTool;
 import com.aidesk.aiservicedesk.common.Result;
+import com.aidesk.aiservicedesk.vo.ChatVO;
 import com.aidesk.aiservicedesk.entity.AiConversation;
 import com.aidesk.aiservicedesk.entity.AiMessage;
 import java.util.List;
@@ -72,20 +73,57 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
      * @return
      */
     @Override
-    public Result<String> chat(Long conversationId, String content) {
+    public Result<ChatVO> chat(Long conversationId, String content) {
         Result<ChatTurn> prepared = prepareTurn(conversationId, content);
         if (prepared.getCode() == 0) {
             return Result.failure(prepared.getMessage());
         }
         ChatTurn turn = prepared.getData();
         String reply;
+        RuntimeException modelFailure = null;
+        String ticketNo;
         try {
             AiConversationContext.setConversationId(turn.conversationId());
             reply = chatClient.prompt().messages(turn.context()).call().content();
+        } catch (RuntimeException ex) {
+            modelFailure = ex;
+            reply = null;
         } finally {
+            ticketNo = AiConversationContext.getTicketNo();
             AiConversationContext.removeConversationId();
         }
-        return saveReply(turn, reply);
+        return finishChat(turn, reply, modelFailure, ticketNo);
+    }
+    //决定回复是否要保存，
+    private Result<ChatVO> finishChat(ChatTurn turn, String reply, RuntimeException modelFailure, String ticketNo) {
+        if (modelFailure != null) {
+            if (ticketNo == null) {
+                throw modelFailure;
+            }
+            log.warn("工单 {} 已创建，但模型最终回复失败", ticketNo, modelFailure);
+        }
+        return transactions.execute(tx -> {
+            AiConversation conversation = lockConversation(turn.conversationId(), turn.userId());
+            if (conversation == null) {
+                return Result.failure(INACCESSIBLE);
+            }
+            String status = conversation.getStatus();
+            if (AiConversationStatus.TRANSFERRED.name().equals(status)) {
+                return Result.success(new ChatVO(null, status, ticketNo));
+            }
+            // 建单已提交，模型随后抛出异常；保留业务结果，不写入助手消息。
+            if (modelFailure != null) {
+                return Result.success(new ChatVO(null, status, ticketNo));
+            }
+            if (!StringUtils.hasText(reply)) {
+                return Result.failure("模型未返回回复，已保留你的问题");
+            }
+            Result<String> saved = appendCurrentReply(turn, conversation, reply);
+            if (saved.getCode() == 0 && ticketNo == null) {
+                return Result.failure(saved.getMessage());
+            }
+            return Result.success(new ChatVO(saved.getData(), status, ticketNo));
+        });
     }
     //把返回的上下文以及最后一条消息ID封装
     private record ChatTurn(Long conversationId, Long userId, Long questionId, Message[] context) {
@@ -186,7 +224,7 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
         });
     }
 
-    // 网络调用在两个短事务之间。模型失败时保留用户已发送的问题。保存ai回复
+    // 网络调用在两个短事务之间。模型失败时保留用户已发送的问题。保存ai回复（流式）
     private Result<String> saveReply(ChatTurn turn, String reply) {
         log.info("准备保存AI回复，会话ID：{}，时间：{}", turn.conversationId(), LocalDateTime.now());
         if (!StringUtils.hasText(reply)) {
@@ -197,18 +235,21 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
             if (conversation == null) {
                 return Result.failure(INACCESSIBLE);
             }
-            // 等待模型期间可能收到新问题，旧回复不能插到新一轮对话之后。
-            if (messageService.lambdaQuery().eq(AiMessage::getConversationId, turn.conversationId())
-                    .gt(AiMessage::getId, turn.questionId()).exists()) {
-                return Result.failure("会话已有新消息，本次回复未保存");
-            }
-            appendText(conversation, "ASSISTANT", reply);
-            return Result.success(reply);
+            return appendCurrentReply(turn, conversation, reply);
         });
         if (saved.getCode() == 1) {
             log.info("AI回复保存完成，会话ID：{}，时间：{}", turn.conversationId(), LocalDateTime.now());
         }
         return saved;
+    }
+    //判断ai回复期间是否再次发送消息
+    private Result<String> appendCurrentReply(ChatTurn turn, AiConversation conversation, String reply) {
+        if (messageService.lambdaQuery().eq(AiMessage::getConversationId, turn.conversationId())
+                .gt(AiMessage::getId, turn.questionId()).exists()) {
+            return Result.failure("会话已有新消息，本次回复未保存");
+        }
+        appendText(conversation, "ASSISTANT", reply);
+        return Result.success(reply);
     }
 
     /**
@@ -223,7 +264,7 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
                 .last("FOR UPDATE")).stream().findFirst().orElse(null);
     }
 
-    /**
+    /**保存ai回复
      * ai会话发消息，保存message并修改conversation相关信息
      * @param conversation
      * @param role

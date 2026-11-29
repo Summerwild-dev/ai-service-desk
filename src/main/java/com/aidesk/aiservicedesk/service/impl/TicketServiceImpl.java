@@ -360,22 +360,23 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         if (candidates.isEmpty()) {
             return;
         }
-        Long assignee = baseMapper.leastLoadedSupport(candidates);
+        Long assigneeId = baseMapper.leastLoadedSupport(candidates);
 
         lambdaUpdate().eq(Ticket::getId, ticket.getId())
-                .set(Ticket::getAssigneeId, assignee)
+                .set(Ticket::getAssigneeId, assigneeId)
                 .set(Ticket::getStatus, TicketStatus.PROCESSING.name()).update();
         TicketRecord assigned = new TicketRecord();
 
         assigned.setTicketId(ticket.getId());
         assigned.setRecordType(TicketRecordType.ASSIGN.name());
         assigned.setOperatorType(OperatorType.SYSTEM.name());
-        assigned.setNewAssigneeId(assignee);
+        assigned.setNewAssigneeId(assigneeId);
         assigned.setOldStatus(TicketStatus.PENDING.name());
         assigned.setNewStatus(TicketStatus.PROCESSING.name());
         history.save(assigned);
         markConversationTransferred(ticket);
     }
+
 
     /**
      * 更改会话状态，抽取出来，主要自动分配和手动分配，如果来源于ai会话，都需要把会话结束
@@ -560,6 +561,8 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
             if (!OperatorType.SYSTEM.name().equals(record.getOperatorType())) {
                 ids.add(record.getOperatorId());
             }
+            ids.add(record.getOldAssigneeId());
+            ids.add(record.getNewAssigneeId());
         }
         ids.remove(null);
         Map<Long, String> names = new HashMap<>();
@@ -574,6 +577,8 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         for (TicketRecord record : records) {
             record.setOperatorNickname(OperatorType.SYSTEM.name().equals(record.getOperatorType())
                     ? "系统" : names.get(record.getOperatorId()));
+            record.setOldAssigneeNickname(names.get(record.getOldAssigneeId()));
+            record.setNewAssigneeNickname(names.get(record.getNewAssigneeId()));
         }
     }
 }

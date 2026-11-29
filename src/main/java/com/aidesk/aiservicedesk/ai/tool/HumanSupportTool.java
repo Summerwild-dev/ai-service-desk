@@ -21,8 +21,11 @@ public class HumanSupportTool {
     @Tool(description = "转接人工客服，会真实提交一次人工服务请求。仅当用户在当前请求中明确要求转人工、找客服处理，"
             + "或尝试方案仍未解决并明确要求人工处理时调用，同一请求只提交一次。"
             + "普通咨询、描述问题、抱怨、着急、不满意或问题复杂都不足以触发转接。"
-            + "未了解具体问题时先询问。根据返回的状态告知用户进展：PENDING 表示等待客服接入，用户仍可继续与 AI 交流；"
-            + "PROCESSING 表示已分配，仅在返回了实际昵称时提及客服姓名。")
+            + "未了解具体问题时先询问。"
+            + "根据工具返回的真实结果处理："
+            + "PENDING 表示等待客服接入，告知用户正在等待客服，用户仍可继续与 AI 交流；"
+            + "PROCESSING 表示人工客服已正式接管，请正常生成简短的转接确认回复，无需继续解答原问题；"
+            + "若工具执行失败，根据实际失败原因回复用户，不得声称转接成功。")
     public Result<TransferResult> transferToHuman(
             @ToolParam(description = "根据当前问题整理的简洁标题，最多 200 字。") String title,
             @ToolParam(description = "给人工客服的问题摘要：用户遇到的问题、已尝试的办法、仍存在的问题及必要上下文。"
@@ -39,18 +42,22 @@ public class HumanSupportTool {
         if (conversationId == null) {
             return Result.failure("无法获取当前会话");
         }
-        Result<String> created = ticketService.createTicket(request, conversationId);
-        if (created.getCode() == 0) {
-            return Result.failure(created.getMessage());
+        String ticketNo = AiConversationContext.getTicketNo();
+        if (ticketNo == null) {
+            Result<String> created = ticketService.createTicket(request, conversationId);
+            if (created.getCode() == 0) {
+                return Result.failure(created.getMessage());
+            }
+            ticketNo = created.getData();
+            AiConversationContext.setTicketNo(ticketNo);
         }
-        String ticketNo = created.getData();
         Result<TicketDetailVO> detail = ticketService.detail(ticketNo);
         if (detail.getCode() == 0) {
             return Result.failure("您的工单创建成功!订单号："+ticketNo+"当前服务器异常"+"请勿重复提交");
         }
         Ticket ticket = detail.getData().getTicket();
-        return Result.success(new TransferResult(ticketNo, ticket.getStatus(), ticket.getAssigneeNickname()));
+        return Result.success(new TransferResult(ticketNo, ticket.getStatus()));
     }
 
-    public record TransferResult(String ticketNo, String status, String assigneeNickname) {}
+    public record TransferResult(String ticketNo, String status) {}
 }

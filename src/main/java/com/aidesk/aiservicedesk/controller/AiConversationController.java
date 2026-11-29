@@ -1,6 +1,7 @@
 package com.aidesk.aiservicedesk.controller;
 
 import com.aidesk.aiservicedesk.common.Result;
+import com.aidesk.aiservicedesk.vo.ChatVO;
 import com.aidesk.aiservicedesk.dto.AiChatDTO;
 import jakarta.validation.Valid;
 import com.aidesk.aiservicedesk.entity.AiConversation;
@@ -42,7 +43,7 @@ public class AiConversationController {
      * @return
      */
     @PostMapping("/{conversationId}/chat")
-    public Result<String> chat(@PathVariable Long conversationId, @Valid @RequestBody AiChatDTO chatDto) {
+    public Result<ChatVO> chat(@PathVariable Long conversationId, @Valid @RequestBody AiChatDTO chatDto) {
         return conversationService.chat(conversationId, chatDto.getContent());
     }
 
