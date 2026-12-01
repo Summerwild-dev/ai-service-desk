@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.time.LocalDateTime;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -46,16 +47,26 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
 
     @Autowired
     private AiMessageService messageService;
-    //spring容器直接注入
+    // Spring AI 自动配置的底层模型，直接注入使用
     @Autowired
     private ChatModel chatModel;
 
+    // 基于 ChatModel 构建的高级客户端
+    // 通过 Builder 配置系统提示词、RAG Advisor 和 Tools
     private ChatClient chatClient;
 
     @Autowired
     void configureChatClient(ChatClient.Builder builder, CurrentUserTool currentUserTool,
-                             TicketQueryTool ticketQueryTool, MyTicketsTool myTicketsTool, HumanSupportTool humanSupportTool) {
-        chatClient = builder.defaultTools(currentUserTool, ticketQueryTool, myTicketsTool, humanSupportTool).build();
+                             TicketQueryTool ticketQueryTool, MyTicketsTool myTicketsTool, HumanSupportTool humanSupportTool,
+                             QuestionAnswerAdvisor knowledgeAdvisor) {
+        chatClient = builder.defaultSystem("""
+                        你是 AI Service Desk 的智能客服，负责账号、工单、人工客服及用户遇到的业务问题。
+                        解释业务规则时依据知识库；资料不足时如实说明，不编造规则。
+                        个人信息、工单状态及人工转接结果以工具返回的真实数据为准。
+                        即使没有检索到资料，也可按工具说明查询或办理用户明确要求的服务。
+                        """)
+                .defaultAdvisors(knowledgeAdvisor)
+                .defaultTools(currentUserTool, ticketQueryTool, myTicketsTool, humanSupportTool).build();
     }
 
     @Autowired
