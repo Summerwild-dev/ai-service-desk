@@ -8,6 +8,8 @@ import com.aidesk.aiservicedesk.common.Result;
 import com.aidesk.aiservicedesk.vo.ChatVO;
 import com.aidesk.aiservicedesk.entity.AiConversation;
 import com.aidesk.aiservicedesk.entity.AiMessage;
+import com.aidesk.aiservicedesk.entity.Ticket;
+import com.aidesk.aiservicedesk.service.TicketService;
 import java.util.List;
 import java.util.Collections;
 import java.time.LocalDateTime;
@@ -47,6 +49,8 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
 
     @Autowired
     private AiMessageService messageService;
+    @Autowired
+    private TicketService ticketService;
     // Spring AI 自动配置的底层模型，直接注入使用
     @Autowired
     private ChatModel chatModel;
@@ -342,12 +346,23 @@ public class AiConversationServiceImpl extends ServiceImpl<AiConversationMapper,
     @Override
     @Transactional(readOnly = true)
     public Result<List<AiMessage>> messages(Long conversationId) {
-        if (!isUser()) {
+        Long viewer = BaseContext.getCurrentId();
+        String role = BaseContext.getCurrentRole();
+        boolean support = OperatorType.SUPPORT.name().equals(role);
+        if (viewer == null || (!support && !OperatorType.USER.name().equals(role))) {
             return Result.failure("无权限执行该操作");
         }
-        boolean visible = lambdaQuery().eq(AiConversation::getId, conversationId)
-                .eq(AiConversation::getUserId, BaseContext.getCurrentId()).exists();
-        if (!visible) {
+        AiConversation conversation = lambdaQuery().select(AiConversation::getUserId)
+                .eq(AiConversation::getId, conversationId)
+                .eq(!support, AiConversation::getUserId, viewer).one();
+        if (conversation == null) {
+            return Result.failure(INACCESSIBLE);
+        }
+        // 客服的读取权限随关联工单的当前负责人变化。
+        if (support && !ticketService.lambdaQuery()
+                .eq(Ticket::getSourceConversationId, conversationId)
+                .eq(Ticket::getUserId, conversation.getUserId())
+                .eq(Ticket::getAssigneeId, viewer).exists()) {
             return Result.failure(INACCESSIBLE);
         }
         return Result.success(messageService.lambdaQuery().eq(AiMessage::getConversationId, conversationId)
