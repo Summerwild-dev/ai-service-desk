@@ -1,6 +1,9 @@
 package com.aidesk.aiservicedesk.service.impl;
 
 import com.aidesk.aiservicedesk.entity.Ticket;
+import com.aidesk.aiservicedesk.dto.WebSocketMessage;
+import com.aidesk.aiservicedesk.event.TicketNotification;
+import org.springframework.context.ApplicationEventPublisher;
 import com.aidesk.aiservicedesk.entity.AiConversation;
 import com.aidesk.aiservicedesk.enums.AiConversationStatus;
 import com.aidesk.aiservicedesk.mapper.AiConversationMapper;
@@ -56,6 +59,9 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
     private SysUserMapper users;
     @Autowired
     private AiConversationMapper conversations;
+    @Autowired
+    //spring集成的事件发布机制，要发送某类型事件，会先去找事件监听器
+    private ApplicationEventPublisher events;
 
     /**
      * 用户/客服回复
@@ -75,7 +81,12 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         if (!StringUtils.hasText(content)) {
             return Result.failure("回复内容不能为空");
         }
-        history.save(processingRecord(ticket, TicketRecordType.REPLY, content));
+        TicketRecord record = processingRecord(ticket, TicketRecordType.REPLY, content);
+        history.save(record);
+        Long recipient = OperatorType.USER.name().equals(record.getOperatorType())
+                ? ticket.getAssigneeId() : ticket.getUserId();
+        // 回读数据库生成的消息时间，与历史记录保持一致。
+        events.publishEvent(TicketNotification.to("TICKET_REPLY", ticketNo, history.getById(record.getId()), recipient));
         return Result.success();
     }
 
@@ -221,6 +232,8 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         record.setOldStatus(oldStatus);
         record.setNewStatus(closed);
         history.save(record);
+        events.publishEvent(TicketNotification.to("TICKET_STATUS_CHANGED", ticket.getTicketNo(),
+                Map.of("status", closed), ticket.getUserId(), ticket.getAssigneeId()));
         return Result.success();
     }
 
@@ -276,6 +289,8 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         record.setOldStatus(ticket.getStatus());
         record.setNewStatus(next.name());
         history.save(record);
+        events.publishEvent(TicketNotification.to("TICKET_STATUS_CHANGED", ticket.getTicketNo(),
+                Map.of("status", next.name()), ticket.getUserId(), ticket.getAssigneeId()));
     }
 
     /**
@@ -477,7 +492,7 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
             return Result.failure("当前工单状态不支持分配");
         }
         SysUser target = users.selectList(Wrappers.<SysUser>lambdaQuery()
-                .select(SysUser::getRole, SysUser::getStatus).eq(SysUser::getId, assigneeId)
+                .select(SysUser::getRole, SysUser::getStatus, SysUser::getNickname).eq(SysUser::getId, assigneeId)
                 .last("FOR SHARE")).stream().findFirst().orElse(null);
         if (target == null) {
             return Result.failure("目标客服不存在");
@@ -511,6 +526,10 @@ public class TicketServiceImpl extends ServiceImpl<TicketMapper, Ticket> impleme
         if (pending) {
             markConversationTransferred(ticket);
         }
+        //发布
+        events.publishEvent(TicketNotification.to(pending ? "TICKET_ASSIGNED" : "TICKET_REASSIGNED",
+                ticketNo, new WebSocketMessage.Assignment(assigneeId, target.getNickname(), newStatus),
+                ticket.getUserId(), assigneeId, ticket.getAssigneeId()));
         return Result.success();
     }
 
