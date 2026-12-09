@@ -15,6 +15,13 @@
 - **Tool Calling：** 封装后端业务工具，实现大语言模型与业务系统交互。
 - **实时通信：** 基于 SSE 实现 AI 流式输出，利用 WebSocket 实现实时消息通知。
 
+## 前端展示界面
+<img width="548" height="436" alt="image" src="https://github.com/user-attachments/assets/4ca253b4-7501-4cc5-9959-9f6997ac9229" />
+<img width="1271" height="623" alt="image" src="https://github.com/user-attachments/assets/8b911de1-004f-4155-a6e6-775c56c00049" />
+<img width="1275" height="614" alt="image" src="https://github.com/user-attachments/assets/c3574559-2434-42c6-9649-23cfceb62cd5" />
+<img width="1274" height="611" alt="image" src="https://github.com/user-attachments/assets/df6ae474-7618-488d-9319-e63442912679" />
+
+
 ## AI 对话模式
 
 | 模式 | 支持能力 |
